@@ -95,12 +95,26 @@ type repoClient struct {
 	name  string
 }
 
-func newRepoClient() (*repoClient, error) {
-	repo, err := repository.Current()
-	if err != nil {
-		return nil, fmt.Errorf("determine current repository: %w", err)
+// newRepoClient builds a client for the given repository ("OWNER/REPO" or
+// "HOST/OWNER/REPO"). An empty string means the repository of the current
+// directory, as gh itself resolves it.
+func newRepoClient(repoArg string) (*repoClient, error) {
+	var (
+		repo repository.Repository
+		err  error
+	)
+	if repoArg != "" {
+		repo, err = repository.Parse(repoArg)
+		if err != nil {
+			return nil, fmt.Errorf("parse --repo %q: %w", repoArg, err)
+		}
+	} else {
+		repo, err = repository.Current()
+		if err != nil {
+			return nil, fmt.Errorf("determine current repository (use --repo OWNER/REPO to specify one): %w", err)
+		}
 	}
-	c, err := api.DefaultRESTClient()
+	c, err := api.NewRESTClient(api.ClientOptions{Host: repo.Host})
 	if err != nil {
 		return nil, fmt.Errorf("create REST client: %w", err)
 	}

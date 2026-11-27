@@ -24,7 +24,7 @@ func minEnv() (env, *bytes.Buffer, *bytes.Buffer) {
 		gitSet:    func(string, string, gitConfigScope) error { return errStub },
 		gitUnset:  func(string, gitConfigScope) error { return errStub },
 		curBranch: func() (string, error) { return "", errStub },
-		newClient: func() (*repoClient, error) { return nil, errStub },
+		newClient: func(string) (*repoClient, error) { return nil, errStub },
 	}
 	return e, stdout, stderr
 }

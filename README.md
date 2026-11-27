@@ -53,13 +53,27 @@ gh extension install .
 
 ## Usage
 
-All commands operate on the GitHub repository that the current directory's
-`origin` remote points at.
+By default, commands operate on the GitHub repository that the current
+directory's `origin` remote points at. Pass `-R` / `--repo OWNER/REPO`
+(or `HOST/OWNER/REPO`) to `enable`, `disable`, or `status` to target a
+different repository:
+
+```sh
+gh freeze status -R acme/widgets
+gh freeze enable --repo acme/widgets release/2026.04
+```
+
+If you omit `BRANCH`, the currently checked-out branch is used, and you're
+asked to confirm first:
+
+```
+No branch specified. Freeze current branch "main"? [y/N]:
+```
 
 ### Freeze a branch
 
 ```sh
-# Freeze the currently checked-out branch
+# Freeze the currently checked-out branch (asks for confirmation)
 gh freeze enable
 
 # Freeze a specific branch
@@ -92,7 +106,7 @@ request), then add the branch to it.
 ### Unfreeze a branch
 
 ```sh
-gh freeze disable                       # current branch
+gh freeze disable                       # current branch (asks for confirmation)
 gh freeze disable release/2026.04
 gh freeze disable --ruleset hotfix-freeze main
 ```

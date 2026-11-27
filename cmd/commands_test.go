@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,7 @@ func newTestEnv(stdin string, rc *repoClient) (env, *bytes.Buffer, *bytes.Buffer
 		curBranch: func() (string, error) {
 			return "unit-test-branch", nil
 		},
-		newClient: func() (*repoClient, error) {
+		newClient: func(string) (*repoClient, error) {
 			return rc, nil
 		},
 	}
@@ -87,42 +88,6 @@ func TestResolveRulesetNamePropagatesConfigError(t *testing.T) {
 	want := errors.New("boom")
 	get := func(string, gitConfigScope) (string, error) { return "", want }
 	_, err := resolveRulesetName("", get)
-	if !errors.Is(err, want) {
-		t.Errorf("err = %v, want %v", err, want)
-	}
-}
-
-// ---- resolveBranch ---------------------------------------------------------
-
-func TestResolveBranchArgWins(t *testing.T) {
-	cur := func() (string, error) {
-		t.Error("currentBranch should not be called when arg is given")
-		return "", nil
-	}
-	got, err := resolveBranch("given-branch", cur)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "given-branch" {
-		t.Errorf("got %q", got)
-	}
-}
-
-func TestResolveBranchFallsBackToGit(t *testing.T) {
-	cur := func() (string, error) { return "from-git", nil }
-	got, err := resolveBranch("", cur)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "from-git" {
-		t.Errorf("got %q", got)
-	}
-}
-
-func TestResolveBranchPropagatesGitError(t *testing.T) {
-	want := errors.New("detached")
-	cur := func() (string, error) { return "", want }
-	_, err := resolveBranch("", cur)
 	if !errors.Is(err, want) {
 		t.Errorf("err = %v, want %v", err, want)
 	}
@@ -601,7 +566,7 @@ func TestFreezeBranchPropagatesListError(t *testing.T) {
 func TestFreezeBranchPropagatesNewClientError(t *testing.T) {
 	want := errors.New("auth")
 	e, _, _ := newTestEnv("", nil)
-	e.newClient = func() (*repoClient, error) { return nil, want }
+	e.newClient = func(string) (*repoClient, error) { return nil, want }
 	if err := freezeBranch(e, "code-freeze", "main"); !errors.Is(err, want) {
 		t.Errorf("err = %v, want %v", err, want)
 	}
@@ -713,7 +678,7 @@ func TestUnfreezeBranchPropagatesGetRulesetError(t *testing.T) {
 func TestUnfreezeBranchPropagatesNewClientError(t *testing.T) {
 	want := errors.New("auth")
 	e, _, _ := newTestEnv("", nil)
-	e.newClient = func() (*repoClient, error) { return nil, want }
+	e.newClient = func(string) (*repoClient, error) { return nil, want }
 	if err := unfreezeBranch(e, "code-freeze", "main"); !errors.Is(err, want) {
 		t.Errorf("err = %v, want %v", err, want)
 	}
@@ -780,7 +745,7 @@ func TestShowStatusMissingRuleset(t *testing.T) {
 func TestShowStatusPropagatesNewClientError(t *testing.T) {
 	want := errors.New("auth")
 	e, _, _ := newTestEnv("", nil)
-	e.newClient = func() (*repoClient, error) { return nil, want }
+	e.newClient = func(string) (*repoClient, error) { return nil, want }
 	if err := showStatus(e, "code-freeze"); !errors.Is(err, want) {
 		t.Errorf("err = %v, want %v", err, want)
 	}
@@ -899,7 +864,7 @@ func TestCmdEnableUsesCurrentBranchWhenOmitted(t *testing.T) {
 	fake := &fakeRESTClient{}
 	rulesetInRepo(fake, 7, "code-freeze", nil)
 	rc := newRepoClientWith(fake, "o", "r")
-	e, _, _ := newTestEnv("", rc)
+	e, _, stderr := newTestEnv("y\n", rc)
 	e.curBranch = func() (string, error) { return "from-git", nil }
 
 	if err := cmdEnable(e, nil); err != nil {
@@ -908,6 +873,108 @@ func TestCmdEnableUsesCurrentBranchWhenOmitted(t *testing.T) {
 	got := includesFromPutBody(t, putBody(t, fake))
 	if len(got) != 1 || got[0] != "refs/heads/from-git" {
 		t.Errorf("include = %v", got)
+	}
+	if !strings.Contains(stderr.String(), `Freeze current branch "from-git"?`) {
+		t.Errorf("expected confirmation prompt, stderr = %q", stderr.String())
+	}
+}
+
+func TestCmdEnableDefaultBranchDeclinedDoesNothing(t *testing.T) {
+	fake := &fakeRESTClient{}
+	rulesetInRepo(fake, 7, "code-freeze", nil)
+	rc := newRepoClientWith(fake, "o", "r")
+	e, _, stderr := newTestEnv("n\n", rc)
+	e.curBranch = func() (string, error) { return "from-git", nil }
+	e.newClient = func(string) (*repoClient, error) {
+		t.Error("newClient must not be called after the user declines")
+		return rc, nil
+	}
+
+	if err := cmdEnable(e, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("expected no API calls, got %+v", fake.calls)
+	}
+	if !strings.Contains(stderr.String(), "aborted") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+func TestCmdDisableDefaultBranchAsksForConfirmation(t *testing.T) {
+	fake := &fakeRESTClient{}
+	rulesetInRepo(fake, 7, "code-freeze", []string{"refs/heads/from-git"})
+	rc := newRepoClientWith(fake, "o", "r")
+	e, _, stderr := newTestEnv("y\n", rc)
+	e.curBranch = func() (string, error) { return "from-git", nil }
+
+	if err := cmdDisable(e, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := includesFromPutBody(t, putBody(t, fake)); len(got) != 0 {
+		t.Errorf("include = %v", got)
+	}
+	if !strings.Contains(stderr.String(), `Unfreeze current branch "from-git"?`) {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+func TestCmdEnableDefaultBranchPropagatesGitError(t *testing.T) {
+	want := errors.New("detached")
+	e, _, _ := newTestEnv("y\n", nil)
+	e.curBranch = func() (string, error) { return "", want }
+	if err := cmdEnable(e, nil); !errors.Is(err, want) {
+		t.Errorf("err = %v, want %v", err, want)
+	}
+}
+
+func TestRepoFlagPassedToNewClient(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(env) error
+	}{
+		{"enable long", func(e env) error { return cmdEnable(e, []string{"--repo", "acme/widgets", "main"}) }},
+		{"enable short", func(e env) error { return cmdEnable(e, []string{"-R", "acme/widgets", "main"}) }},
+		{"disable", func(e env) error { return cmdDisable(e, []string{"-R", "acme/widgets", "main"}) }},
+		{"status", func(e env) error { return cmdStatus(e, []string{"-R", "acme/widgets"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRESTClient{}
+			rulesetInRepo(fake, 7, "code-freeze", nil)
+			rc := newRepoClientWith(fake, "o", "r")
+			e, _, _ := newTestEnv("", rc)
+			var gotRepo string
+			e.newClient = func(repo string) (*repoClient, error) {
+				gotRepo = repo
+				return rc, nil
+			}
+			if err := tc.run(e); err != nil {
+				t.Fatal(err)
+			}
+			if gotRepo != "acme/widgets" {
+				t.Errorf("newClient repo = %q, want acme/widgets", gotRepo)
+			}
+		})
+	}
+}
+
+func TestDefaultBranchPromptMentionsRepo(t *testing.T) {
+	e, _, stderr := newTestEnv("n\n", nil)
+	e.repo = "acme/widgets"
+	if _, ok, err := resolveBranchConfirmed(e, "", "Freeze"); err != nil || ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if !strings.Contains(stderr.String(), "in acme/widgets?") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+func TestConfirmSharedBufferedReaderAcrossPrompts(t *testing.T) {
+	in := bufio.NewReader(strings.NewReader("y\nn\n"))
+	first, _ := confirm(in, io.Discard, "")
+	second, _ := confirm(in, io.Discard, "")
+	if !first || second {
+		t.Errorf("first=%v second=%v, want true,false", first, second)
 	}
 }
 

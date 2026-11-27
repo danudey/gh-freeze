@@ -9,15 +9,43 @@ import (
 	"strings"
 )
 
-// gitGetFn / curBranchFn are the injectable function signatures used by
-// resolveRulesetName and resolveBranch so those helpers can be unit-tested
-// without actually shelling out to git.
+// gitGetFn is the injectable function signature used by resolveRulesetName
+// so it can be unit-tested without actually shelling out to git.
 type gitGetFn func(key string, scope gitConfigScope) (string, error)
-type curBranchFn func() (string, error)
 
 func addRulesetFlag(fs *flag.FlagSet, dest *string) {
 	fs.StringVar(dest, "ruleset", "", "ruleset name (overrides git config)")
 	fs.StringVar(dest, "r", "", "ruleset name (shorthand)")
+}
+
+func addRepoFlag(fs *flag.FlagSet, dest *string) {
+	fs.StringVar(dest, "repo", "", "GitHub repository as OWNER/REPO (default: current directory's repository)")
+	fs.StringVar(dest, "R", "", "GitHub repository (shorthand)")
+}
+
+// resolveBranchConfirmed returns the BRANCH argument if given. Otherwise it
+// falls back to the current checked-out branch and asks the user to confirm.
+// ok is false when the user declines.
+func resolveBranchConfirmed(e env, arg, verb string) (branch string, ok bool, err error) {
+	if arg != "" {
+		return arg, true, nil
+	}
+	branch, err = e.curBranch()
+	if err != nil {
+		return "", false, err
+	}
+	target := ""
+	if e.repo != "" {
+		target = " in " + e.repo
+	}
+	ok, err = confirm(e.stdin, e.stderr, fmt.Sprintf("No branch specified. %s current branch %q%s?", verb, branch, target))
+	if err != nil {
+		return "", false, err
+	}
+	if !ok {
+		fmt.Fprintln(e.stderr, "aborted")
+	}
+	return branch, ok, nil
 }
 
 func resolveRulesetName(flagVal string, gitGet gitGetFn) (string, error) {
@@ -34,13 +62,6 @@ func resolveRulesetName(flagVal string, gitGet gitGetFn) (string, error) {
 	return defaultRulesetName, nil
 }
 
-func resolveBranch(arg string, curBranch curBranchFn) (string, error) {
-	if arg != "" {
-		return arg, nil
-	}
-	return curBranch()
-}
-
 func branchRef(branch string) string {
 	return "refs/heads/" + branch
 }
@@ -50,6 +71,7 @@ func cmdEnable(e env, args []string) error {
 	fs.SetOutput(e.stderr)
 	var rulesetFlag string
 	addRulesetFlag(fs, &rulesetFlag)
+	addRepoFlag(fs, &e.repo)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -57,8 +79,8 @@ func cmdEnable(e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	branch, err := resolveBranch(fs.Arg(0), e.curBranch)
-	if err != nil {
+	branch, ok, err := resolveBranchConfirmed(e, fs.Arg(0), "Freeze")
+	if err != nil || !ok {
 		return err
 	}
 	return freezeBranch(e, name, branch)
@@ -69,6 +91,7 @@ func cmdDisable(e env, args []string) error {
 	fs.SetOutput(e.stderr)
 	var rulesetFlag string
 	addRulesetFlag(fs, &rulesetFlag)
+	addRepoFlag(fs, &e.repo)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -76,8 +99,8 @@ func cmdDisable(e env, args []string) error {
 	if err != nil {
 		return err
 	}
-	branch, err := resolveBranch(fs.Arg(0), e.curBranch)
-	if err != nil {
+	branch, ok, err := resolveBranchConfirmed(e, fs.Arg(0), "Unfreeze")
+	if err != nil || !ok {
 		return err
 	}
 	return unfreezeBranch(e, name, branch)
@@ -88,6 +111,7 @@ func cmdStatus(e env, args []string) error {
 	fs.SetOutput(e.stderr)
 	var rulesetFlag string
 	addRulesetFlag(fs, &rulesetFlag)
+	addRepoFlag(fs, &e.repo)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -137,7 +161,7 @@ func cmdConfig(e env, args []string) error {
 }
 
 func freezeBranch(e env, rulesetName, branch string) error {
-	rc, err := e.newClient()
+	rc, err := e.newClient(e.repo)
 	if err != nil {
 		return err
 	}
@@ -176,7 +200,7 @@ func freezeBranch(e env, rulesetName, branch string) error {
 }
 
 func unfreezeBranch(e env, rulesetName, branch string) error {
-	rc, err := e.newClient()
+	rc, err := e.newClient(e.repo)
 	if err != nil {
 		return err
 	}
@@ -209,7 +233,7 @@ func unfreezeBranch(e env, rulesetName, branch string) error {
 }
 
 func showStatus(e env, rulesetName string) error {
-	rc, err := e.newClient()
+	rc, err := e.newClient(e.repo)
 	if err != nil {
 		return err
 	}
@@ -274,7 +298,11 @@ func offerCreateRuleset(e env, rc *repoClient, requestedName string) (*rulesetSu
 
 func confirm(in io.Reader, out io.Writer, msg string) (bool, error) {
 	fmt.Fprintf(out, "%s [y/N]: ", msg)
-	line, err := bufio.NewReader(in).ReadString('\n')
+	br, ok := in.(*bufio.Reader)
+	if !ok {
+		br = bufio.NewReader(in)
+	}
+	line, err := br.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}

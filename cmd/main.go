@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,14 +18,17 @@ const (
 // The defaults in defaultEnv() wire up real OS streams, git, and the GitHub
 // REST client; tests construct an env with fakes instead.
 type env struct {
-	stdout    io.Writer
-	stderr    io.Writer
-	stdin     io.Reader
+	stdout io.Writer
+	stderr io.Writer
+	stdin  io.Reader
+	// repo is the -R/--repo value ("OWNER/REPO"); empty means the repository
+	// of the current directory.
+	repo      string
 	gitGet    func(key string, scope gitConfigScope) (string, error)
 	gitSet    func(key, value string, scope gitConfigScope) error
 	gitUnset  func(key string, scope gitConfigScope) error
 	curBranch func() (string, error)
-	newClient func() (*repoClient, error)
+	newClient func(repo string) (*repoClient, error)
 }
 
 func defaultEnv() env {
@@ -52,6 +56,11 @@ func main() {
 }
 
 func run(e env, args []string) error {
+	// Share one buffered reader across every prompt in this run, so that a
+	// second confirm() doesn't lose input the first one already buffered.
+	if _, ok := e.stdin.(*bufio.Reader); !ok {
+		e.stdin = bufio.NewReader(e.stdin)
+	}
 	if len(args) == 0 {
 		printUsage(e.stdout)
 		return nil
@@ -78,14 +87,16 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `gh-freeze — enable or disable code freeze on a branch via a GitHub ruleset
 
 Usage:
-  gh freeze enable  [-r|--ruleset NAME] [BRANCH]
-  gh freeze disable [-r|--ruleset NAME] [BRANCH]
-  gh freeze status  [-r|--ruleset NAME]
+  gh freeze enable  [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [BRANCH]
+  gh freeze disable [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [BRANCH]
+  gh freeze status  [-R|--repo OWNER/REPO] [-r|--ruleset NAME]
   gh freeze config  get   [--global]
   gh freeze config  set   [--global] VALUE
   gh freeze config  unset [--global]
 
-BRANCH defaults to the current checked-out branch.
+BRANCH defaults to the current checked-out branch (you will be asked to
+confirm). --repo selects a GitHub repository other than the one for the
+current directory, as OWNER/REPO or HOST/OWNER/REPO.
 
 The ruleset name is resolved in this order:
   1. --ruleset / -r flag
