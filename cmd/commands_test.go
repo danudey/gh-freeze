@@ -1054,3 +1054,201 @@ func TestCmdStatusPrintsFromResolvedName(t *testing.T) {
 		t.Errorf("stdout = %q", stdout.String())
 	}
 }
+
+// ---- --json output ---------------------------------------------------------
+
+func decodeJSON[T any](t *testing.T, buf *bytes.Buffer) T {
+	t.Helper()
+	var v T
+	dec := json.NewDecoder(buf)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		t.Fatalf("decode %q: %v", buf.String(), err)
+	}
+	return v
+}
+
+func TestCmdStatusJSON(t *testing.T) {
+	fake := &fakeRESTClient{}
+	rulesetInRepo(fake, 7, "code-freeze", []string{"refs/heads/main", "refs/heads/release/1"})
+	e, stdout, _ := newTestEnv("", newRepoClientWith(fake, "o", "r"))
+
+	if err := cmdStatus(e, []string{"--json"}); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeJSON[statusResult](t, stdout)
+	if got.Repository != "o/r" || got.Ruleset != "code-freeze" || !got.RulesetExists ||
+		got.ID != 7 || got.Enforcement != "active" ||
+		len(got.FrozenBranches) != 2 || got.FrozenBranches[0] != "main" || got.FrozenBranches[1] != "release/1" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestCmdStatusJSONEmptyListIsArray(t *testing.T) {
+	fake := &fakeRESTClient{}
+	rulesetInRepo(fake, 7, "code-freeze", nil)
+	e, stdout, _ := newTestEnv("", newRepoClientWith(fake, "o", "r"))
+
+	if err := cmdStatus(e, []string{"--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), `"frozen_branches": []`) {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+func TestCmdStatusJSONMissingRuleset(t *testing.T) {
+	fake := &fakeRESTClient{getResponses: map[string]any{
+		"repos/o/r/rulesets?per_page=100": []rulesetSummary{},
+	}}
+	e, stdout, _ := newTestEnv("", newRepoClientWith(fake, "o", "r"))
+
+	if err := cmdStatus(e, []string{"--json"}); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeJSON[statusResult](t, stdout)
+	if got.RulesetExists || got.Ruleset != "code-freeze" || got.FrozenBranches == nil {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestCmdEnableJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		include     []string
+		wantChanged bool
+	}{
+		{"freezes", nil, true},
+		{"already frozen", []string{"refs/heads/main"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRESTClient{}
+			rulesetInRepo(fake, 7, "code-freeze", tc.include)
+			e, stdout, _ := newTestEnv("", newRepoClientWith(fake, "o", "r"))
+
+			if err := cmdEnable(e, []string{"--json", "main"}); err != nil {
+				t.Fatal(err)
+			}
+			got := decodeJSON[branchResult](t, stdout)
+			want := branchResult{Repository: "o/r", Ruleset: "code-freeze", RulesetExists: true,
+				Branch: "main", Frozen: true, Changed: tc.wantChanged}
+			if got != want {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestCmdEnableJSONCreatesRuleset(t *testing.T) {
+	fake := &fakeRESTClient{
+		getResponses: map[string]any{
+			"repos/o/r/rulesets?per_page=100": []rulesetSummary{},
+			"repos/o/r/rulesets/42":           &ruleset{ID: 42, Name: "code-freeze", Rules: json.RawMessage(`[]`), BypassActors: json.RawMessage(`[]`)},
+		},
+		postResponses: map[string]any{"repos/o/r/rulesets": rulesetSummary{ID: 42, Name: "code-freeze"}},
+	}
+	e, stdout, _ := newTestEnv("y\n", newRepoClientWith(fake, "o", "r"))
+
+	if err := cmdEnable(e, []string{"--json", "main"}); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeJSON[branchResult](t, stdout)
+	if !got.RulesetCreated || !got.RulesetExists || !got.Frozen || !got.Changed {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestCmdEnableJSONDeclinedCreate(t *testing.T) {
+	fake := &fakeRESTClient{getResponses: map[string]any{
+		"repos/o/r/rulesets?per_page=100": []rulesetSummary{},
+	}}
+	e, stdout, _ := newTestEnv("n\n", newRepoClientWith(fake, "o", "r"))
+
+	if err := cmdEnable(e, []string{"--json", "main"}); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeJSON[branchResult](t, stdout)
+	if got.RulesetExists || got.Frozen || got.Changed {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestCmdDisableJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		include     []string
+		wantChanged bool
+	}{
+		{"unfreezes", []string{"refs/heads/main"}, true},
+		{"not frozen", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRESTClient{}
+			rulesetInRepo(fake, 7, "code-freeze", tc.include)
+			e, stdout, _ := newTestEnv("", newRepoClientWith(fake, "o", "r"))
+
+			if err := cmdDisable(e, []string{"--json", "main"}); err != nil {
+				t.Fatal(err)
+			}
+			got := decodeJSON[branchResult](t, stdout)
+			want := branchResult{Repository: "o/r", Ruleset: "code-freeze", RulesetExists: true,
+				Branch: "main", Changed: tc.wantChanged}
+			if got != want {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestCmdDisableJSONMissingRuleset(t *testing.T) {
+	fake := &fakeRESTClient{getResponses: map[string]any{
+		"repos/o/r/rulesets?per_page=100": []rulesetSummary{},
+	}}
+	e, stdout, _ := newTestEnv("", newRepoClientWith(fake, "o", "r"))
+
+	if err := cmdDisable(e, []string{"--json", "main"}); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeJSON[branchResult](t, stdout)
+	if got.RulesetExists || got.Changed {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestCmdConfigGetJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		val       string
+		wantScope string
+		wantNull  bool
+	}{
+		{"set local", []string{"get", "--json"}, "x", "local", false},
+		{"unset global", []string{"get", "--global", "--json"}, "", "global", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, stdout, _ := newTestEnv("", nil)
+			e.gitGet = func(string, gitConfigScope) (string, error) { return tc.val, nil }
+			if err := cmdConfig(e, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantNull && !strings.Contains(stdout.String(), `"value": null`) {
+				t.Errorf("stdout = %q", stdout.String())
+			}
+			got := decodeJSON[configResult](t, stdout)
+			if got.Key != gitConfigKey || got.Scope != tc.wantScope {
+				t.Errorf("got %+v", got)
+			}
+			if !tc.wantNull && (got.Value == nil || *got.Value != tc.val) {
+				t.Errorf("value = %v", got.Value)
+			}
+		})
+	}
+}
+
+func TestCmdConfigSetRejectsJSON(t *testing.T) {
+	e, _, _ := newTestEnv("", nil)
+	if err := cmdConfig(e, []string{"set", "--json", "x"}); err == nil {
+		t.Error("expected --json to be rejected for config set")
+	}
+}

@@ -23,7 +23,10 @@ type env struct {
 	stdin  io.Reader
 	// repo is the -R/--repo value ("OWNER/REPO"); empty means the repository
 	// of the current directory.
-	repo      string
+	repo string
+	// json makes commands write a machine-readable JSON object to stdout
+	// instead of human-readable text. Prompts still go to stderr.
+	json      bool
 	gitGet    func(key string, scope gitConfigScope) (string, error)
 	gitSet    func(key, value string, scope gitConfigScope) error
 	gitUnset  func(key string, scope gitConfigScope) error
@@ -87,16 +90,17 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `gh-freeze — enable or disable code freeze on a branch via a GitHub ruleset
 
 Usage:
-  gh freeze enable  [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [BRANCH]
-  gh freeze disable [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [BRANCH]
-  gh freeze status  [-R|--repo OWNER/REPO] [-r|--ruleset NAME]
-  gh freeze config  get   [--global]
+  gh freeze enable  [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [--json] [BRANCH]
+  gh freeze disable [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [--json] [BRANCH]
+  gh freeze status  [-R|--repo OWNER/REPO] [-r|--ruleset NAME] [--json]
+  gh freeze config  get   [--global] [--json]
   gh freeze config  set   [--global] VALUE
   gh freeze config  unset [--global]
 
 BRANCH defaults to the current checked-out branch (you will be asked to
 confirm). --repo selects a GitHub repository other than the one for the
-current directory, as OWNER/REPO or HOST/OWNER/REPO.
+current directory, as OWNER/REPO or HOST/OWNER/REPO. --json prints the
+result as a JSON object on stdout.
 
 The ruleset name is resolved in this order:
   1. --ruleset / -r flag

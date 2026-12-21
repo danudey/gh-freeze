@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,45 @@ func addRulesetFlag(fs *flag.FlagSet, dest *string) {
 func addRepoFlag(fs *flag.FlagSet, dest *string) {
 	fs.StringVar(dest, "repo", "", "GitHub repository as OWNER/REPO (default: current directory's repository)")
 	fs.StringVar(dest, "R", "", "GitHub repository (shorthand)")
+}
+
+func addJSONFlag(fs *flag.FlagSet, dest *bool) {
+	fs.BoolVar(dest, "json", false, "print output as JSON")
+}
+
+// writeJSON prints v to w as indented JSON followed by a newline.
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// branchResult is the --json output of enable and disable.
+type branchResult struct {
+	Repository     string `json:"repository"`
+	Ruleset        string `json:"ruleset"`
+	RulesetExists  bool   `json:"ruleset_exists"`
+	RulesetCreated bool   `json:"ruleset_created"`
+	Branch         string `json:"branch"`
+	Frozen         bool   `json:"frozen"`
+	Changed        bool   `json:"changed"`
+}
+
+// statusResult is the --json output of status.
+type statusResult struct {
+	Repository     string   `json:"repository"`
+	Ruleset        string   `json:"ruleset"`
+	RulesetExists  bool     `json:"ruleset_exists"`
+	ID             int64    `json:"id,omitempty"`
+	Enforcement    string   `json:"enforcement,omitempty"`
+	FrozenBranches []string `json:"frozen_branches"`
+}
+
+// configResult is the --json output of config get. Value is null when unset.
+type configResult struct {
+	Key   string  `json:"key"`
+	Scope string  `json:"scope"`
+	Value *string `json:"value"`
 }
 
 // resolveBranchConfirmed returns the BRANCH argument if given. Otherwise it
@@ -72,6 +112,7 @@ func cmdEnable(e env, args []string) error {
 	var rulesetFlag string
 	addRulesetFlag(fs, &rulesetFlag)
 	addRepoFlag(fs, &e.repo)
+	addJSONFlag(fs, &e.json)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -92,6 +133,7 @@ func cmdDisable(e env, args []string) error {
 	var rulesetFlag string
 	addRulesetFlag(fs, &rulesetFlag)
 	addRepoFlag(fs, &e.repo)
+	addJSONFlag(fs, &e.json)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -112,6 +154,7 @@ func cmdStatus(e env, args []string) error {
 	var rulesetFlag string
 	addRulesetFlag(fs, &rulesetFlag)
 	addRepoFlag(fs, &e.repo)
+	addJSONFlag(fs, &e.json)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -132,6 +175,9 @@ func cmdConfig(e env, args []string) error {
 	var global bool
 	fs.BoolVar(&global, "global", false, "operate on global git config (default: local)")
 	fs.BoolVar(&global, "g", false, "shorthand for --global")
+	if action == "get" {
+		addJSONFlag(fs, &e.json)
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -142,6 +188,13 @@ func cmdConfig(e env, args []string) error {
 		val, err := e.gitGet(gitConfigKey, scope)
 		if err != nil {
 			return err
+		}
+		if e.json {
+			res := configResult{Key: gitConfigKey, Scope: string(scope)}
+			if val != "" {
+				res.Value = &val
+			}
+			return writeJSON(e.stdout, res)
 		}
 		if val == "" {
 			return nil
@@ -169,15 +222,21 @@ func freezeBranch(e env, rulesetName, branch string) error {
 	if err != nil {
 		return fmt.Errorf("list rulesets: %w", err)
 	}
+	res := branchResult{Repository: rc.nwo(), Ruleset: rulesetName, RulesetExists: true, Branch: branch}
 	if summary == nil {
 		created, err := offerCreateRuleset(e, rc, rulesetName)
 		if err != nil {
 			return err
 		}
 		if created == nil {
+			if e.json {
+				res.RulesetExists = false
+				return writeJSON(e.stdout, res)
+			}
 			return nil
 		}
 		summary = created
+		res.RulesetCreated = true
 	}
 
 	rs, err := rc.getRuleset(summary.ID)
@@ -185,8 +244,13 @@ func freezeBranch(e env, rulesetName, branch string) error {
 		return fmt.Errorf("get ruleset: %w", err)
 	}
 
+	res.Ruleset = rs.Name
 	ref := branchRef(branch)
 	if sliceContains(rs.Conditions.RefName.Include, ref) {
+		if e.json {
+			res.Frozen = true
+			return writeJSON(e.stdout, res)
+		}
 		fmt.Fprintf(e.stdout, "branch %q is already frozen in ruleset %q\n", branch, rs.Name)
 		return nil
 	}
@@ -194,6 +258,10 @@ func freezeBranch(e env, rulesetName, branch string) error {
 
 	if err := rc.updateRuleset(rs); err != nil {
 		return fmt.Errorf("update ruleset: %w", err)
+	}
+	if e.json {
+		res.Frozen, res.Changed = true, true
+		return writeJSON(e.stdout, res)
 	}
 	fmt.Fprintf(e.stdout, "froze branch %q in ruleset %q (%s)\n", branch, rs.Name, rc.nwo())
 	return nil
@@ -208,7 +276,11 @@ func unfreezeBranch(e env, rulesetName, branch string) error {
 	if err != nil {
 		return fmt.Errorf("list rulesets: %w", err)
 	}
+	res := branchResult{Repository: rc.nwo(), Ruleset: rulesetName, RulesetExists: summary != nil, Branch: branch}
 	if summary == nil {
+		if e.json {
+			return writeJSON(e.stdout, res)
+		}
 		fmt.Fprintf(e.stdout, "ruleset %q does not exist in %s; nothing to unfreeze\n", rulesetName, rc.nwo())
 		return nil
 	}
@@ -217,9 +289,13 @@ func unfreezeBranch(e env, rulesetName, branch string) error {
 		return fmt.Errorf("get ruleset: %w", err)
 	}
 
+	res.Ruleset = rs.Name
 	ref := branchRef(branch)
 	idx := sliceIndex(rs.Conditions.RefName.Include, ref)
 	if idx < 0 {
+		if e.json {
+			return writeJSON(e.stdout, res)
+		}
 		fmt.Fprintf(e.stdout, "branch %q is not frozen in ruleset %q\n", branch, rs.Name)
 		return nil
 	}
@@ -227,6 +303,10 @@ func unfreezeBranch(e env, rulesetName, branch string) error {
 
 	if err := rc.updateRuleset(rs); err != nil {
 		return fmt.Errorf("update ruleset: %w", err)
+	}
+	if e.json {
+		res.Changed = true
+		return writeJSON(e.stdout, res)
 	}
 	fmt.Fprintf(e.stdout, "unfroze branch %q in ruleset %q (%s)\n", branch, rs.Name, rc.nwo())
 	return nil
@@ -242,12 +322,33 @@ func showStatus(e env, rulesetName string) error {
 		return fmt.Errorf("list rulesets: %w", err)
 	}
 	if summary == nil {
+		if e.json {
+			return writeJSON(e.stdout, statusResult{
+				Repository:     rc.nwo(),
+				Ruleset:        rulesetName,
+				FrozenBranches: []string{},
+			})
+		}
 		fmt.Fprintf(e.stdout, "ruleset %q does not exist in %s\n", rulesetName, rc.nwo())
 		return nil
 	}
 	rs, err := rc.getRuleset(summary.ID)
 	if err != nil {
 		return fmt.Errorf("get ruleset: %w", err)
+	}
+	if e.json {
+		branches := make([]string, 0, len(rs.Conditions.RefName.Include))
+		for _, ref := range rs.Conditions.RefName.Include {
+			branches = append(branches, strings.TrimPrefix(ref, "refs/heads/"))
+		}
+		return writeJSON(e.stdout, statusResult{
+			Repository:     rc.nwo(),
+			Ruleset:        rs.Name,
+			RulesetExists:  true,
+			ID:             rs.ID,
+			Enforcement:    rs.Enforcement,
+			FrozenBranches: branches,
+		})
 	}
 	fmt.Fprintf(e.stdout, "ruleset %q (id=%d, enforcement=%s) in %s\n", rs.Name, rs.ID, rs.Enforcement, rc.nwo())
 	if len(rs.Conditions.RefName.Include) == 0 {
