@@ -127,6 +127,45 @@ ruleset "code-freeze" (id=15468435, enforcement=active) in acme/widgets
     - release/2026.04
 ```
 
+### JSON output
+
+Pass `--json` to `enable`, `disable`, `status`, or `config get` to print a
+JSON object on stdout instead of text. Prompts still go to stderr.
+
+```sh
+gh freeze status --json
+```
+
+```json
+{
+  "repository": "acme/widgets",
+  "ruleset": "code-freeze",
+  "ruleset_exists": true,
+  "id": 15468435,
+  "enforcement": "active",
+  "frozen_branches": ["main", "release/2026.04"]
+}
+```
+
+`enable` and `disable` print:
+
+```json
+{
+  "repository": "acme/widgets",
+  "ruleset": "code-freeze",
+  "ruleset_exists": true,
+  "ruleset_created": false,
+  "branch": "main",
+  "frozen": true,
+  "changed": true
+}
+```
+
+`changed` is `false` when the branch was already in the requested state.
+`config get --json` prints `{"key", "scope", "value"}`; `value` is `null`
+when the key is not set. If you decline the current-branch prompt, nothing
+is printed.
+
 ### Manage the default ruleset name
 
 The default ruleset name is stored in git config under `freeze.ruleset`.
