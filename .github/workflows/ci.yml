@@ -107,8 +107,11 @@ jobs:
       - name: Verify the module graph
         run: go mod verify
 
+      # -o into the temp directory: with a single main package, a bare
+      # `go build` writes a binary named after the package directory
+      # ("cmd"), which collides with that directory itself.
       - name: Build
-        run: go build -v ${{ env.PACKAGES }}
+        run: go build -v -o "${{ runner.temp }}/" ${{ env.PACKAGES }}
 
       # The race detector needs cgo, so it does not work on every platform,
       # but it does on all four of the runners above. It roughly doubles the
@@ -181,4 +184,5 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: "0"
-        run: go build -v ${{ env.PACKAGES }}
+        # -o for the same reason as the test job's Build step.
+        run: go build -v -o "${{ runner.temp }}/" ${{ env.PACKAGES }}

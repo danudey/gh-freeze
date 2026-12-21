@@ -56,7 +56,8 @@ env:
   # Bumped by Dependabot? No: this is a tool version, not a dependency. Watch
   # https://github.com/golangci/golangci-lint/releases and raise it
   # deliberately, so new checks land in a commit of their own.
-  GOLANGCI_VERSION: "v2.13.2"
+  # v2.13.2 (the library default) cannot read Go 1.27 export data.
+  GOLANGCI_VERSION: "v2.16.0"
 
 jobs:
   golangci-lint:
