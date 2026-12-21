@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -24,13 +25,23 @@ func scopeFromGlobalFlag(global bool) gitConfigScope {
 	return scopeLocal
 }
 
-func gitConfigGet(key string, scope gitConfigScope) (string, error) {
+// gitCommand builds a git invocation. Arguments go straight to git's argv,
+// never through a shell.
+func gitCommand(args ...string) *exec.Cmd {
+	return exec.CommandContext(context.Background(), "git", args...) //nolint:gosec // fixed binary, args passed as argv, no shell
+}
+
+// gitConfigArgs returns `config [--SCOPE] rest...`.
+func gitConfigArgs(scope gitConfigScope, rest ...string) []string {
 	args := []string{"config"}
 	if scope != scopeAny {
 		args = append(args, "--"+string(scope))
 	}
-	args = append(args, "--get", key)
-	out, err := exec.Command("git", args...).Output()
+	return append(args, rest...)
+}
+
+func gitConfigGet(key string, scope gitConfigScope) (string, error) {
+	out, err := gitCommand(gitConfigArgs(scope, "--get", key)...).Output()
 	if err != nil {
 		// exit code 1: the key is not set. Every other failure is real.
 		var ee *exec.ExitError
@@ -43,24 +54,14 @@ func gitConfigGet(key string, scope gitConfigScope) (string, error) {
 }
 
 func gitConfigSet(key, value string, scope gitConfigScope) error {
-	args := []string{"config"}
-	if scope != scopeAny {
-		args = append(args, "--"+string(scope))
-	}
-	args = append(args, key, value)
-	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+	if out, err := gitCommand(gitConfigArgs(scope, key, value)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("git config set %s: %w: %s", key, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func gitConfigUnset(key string, scope gitConfigScope) error {
-	args := []string{"config"}
-	if scope != scopeAny {
-		args = append(args, "--"+string(scope))
-	}
-	args = append(args, "--unset", key)
-	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+	if out, err := gitCommand(gitConfigArgs(scope, "--unset", key)...).CombinedOutput(); err != nil {
 		// exit code 5: the key is not set. Treat as success.
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 5 {
@@ -72,7 +73,7 @@ func gitConfigUnset(key string, scope gitConfigScope) error {
 }
 
 func currentBranch() (string, error) {
-	out, err := exec.Command("git", "branch", "--show-current").Output()
+	out, err := gitCommand("branch", "--show-current").Output()
 	if err != nil {
 		return "", fmt.Errorf("determine current branch: %w", err)
 	}

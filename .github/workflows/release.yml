@@ -1,20 +1,124 @@
-name: release
+name: Release
+
+# Cuts a release and publishes the precompiled gh extension binaries.
+#
+# The shape is: release-please holds a release pull request open against main,
+# accumulating the changelog from conventional commit subjects. Merging that
+# pull request tags the release and creates the GitHub release; the `publish`
+# job then builds the binaries and attaches them in the same run.
+#
+# Why one workflow and not a tag-triggered second one: a tag or release
+# created by release-please with GITHUB_TOKEN does not start other workflows,
+# so a separate `on: push: tags` workflow would never run for it.
+#
+# Why gh-extension-precompile and not a hand-rolled build matrix:
+# `gh extension install` looks for release assets named
+# `gh-freeze_<tag>_<os>-<arch>[.exe]` (bare binaries, not archives).
+# cli/gh-extension-precompile builds exactly that set and uploads it, plus a
+# SLSA build provenance attestation for each binary.
+#
+# Pushing a `v*` tag by hand still publishes, as before release-please was
+# added. That is the escape hatch for re-running a release.
+#
+# HOW A USER VERIFIES IT
+#   gh attestation verify ./gh-freeze_v1.2.3_linux-amd64 --repo danudey/gh-freeze
+#
+# WHAT TO CHANGE
+#   1. `MAIN_PACKAGE`: the package with func main, passed to `go build`.
+#   2. The precompile step's `with:` block, for extra platforms
+#      (`release_android`), GPG signing (`gpg_fingerprint`), or a custom
+#      `build_script_override`.
+#
+# WHAT IT NEEDS
+#   - release-please-config.json and .release-please-manifest.json at the
+#     repository root.
+#   - Squash merging, with the pull request title as the commit subject:
+#       Settings -> General -> Pull Requests -> Default commit message
+#     release-please reads those subjects and nothing else.
+#   - Settings -> Actions -> General -> "Allow GitHub Actions to create and
+#     approve pull requests", so release-please can open its pull request.
+#   - A public repository (or GitHub Enterprise Cloud) for the attestations.
+#   - No secrets. Everything is the workflow's own token and OIDC identity.
+#
+# WHAT IT PRODUCES
+#   - A release pull request, kept up to date on every push to main.
+#   - On merge: a tag, a GitHub release with the changelog, and one binary per
+#     platform attached to it, each with a provenance attestation.
+
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
+
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The package containing func main, passed to `go build`.
+  MAIN_PACKAGE: "./cmd"
 
 jobs:
-  release:
+  # Keeps a release pull request up to date with every conventional commit
+  # landed on main. Merging it tags the release and unblocks `publish`.
+  release-please:
+    name: release-please
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      # Tagging the release and pushing changelog commits.
+      contents: write
+      # Opening and updating the release pull request.
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: cli/gh-extension-precompile@v2
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
         with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    name: publish
+    needs: release-please
+    # Runs after release-please cut a release, or on a hand-pushed tag (where
+    # release-please is skipped). `!cancelled()` is what lets it run when its
+    # dependency was skipped.
+    if: >-
+      !cancelled() &&
+      (needs.release-please.outputs.release_created == 'true' ||
+       startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      # Uploading the binaries to the release.
+      contents: write
+      # Requesting the OIDC token the attestations are bound to.
+      id-token: write
+      # Writing to the repository's attestation store.
+      attestations: write
+    steps:
+      - name: Determine the tag
+        id: tag
+        env:
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: echo "tag=${RP_TAG:-$GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      # Build from the tagged commit, not whatever main is now.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      # Builds gh-freeze_<tag>_<os>-<arch> for every platform gh supports and
+      # uploads them to the release (creating it if a tag was pushed by hand).
+      - uses: cli/gh-extension-precompile@76961aa3bd1123d0a6fd42d0a41aca0696937c39 # v2.2.0
+        with:
+          release_tag: ${{ steps.tag.outputs.tag }}
           generate_attestations: true
           go_version_file: go.mod
-          go_build_options: './cmd'
+          go_build_options: ${{ env.MAIN_PACKAGE }}
