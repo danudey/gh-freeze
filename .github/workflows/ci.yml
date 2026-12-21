@@ -69,6 +69,10 @@ jobs:
     defaults:
       run:
         working-directory: ${{ env.WORKING_DIRECTORY }}
+        # Bash on Windows too. PowerShell, the Windows default, splits
+        # `-coverprofile=coverage.out` at the dot and hands `.out` to go test
+        # as a package name.
+        shell: bash
     strategy:
       # One platform failing should not hide the others.
       fail-fast: false
