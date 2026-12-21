@@ -126,13 +126,14 @@ func cmdConfig(e env, args []string) error {
 	if len(args) == 0 {
 		return errors.New("config: expected one of: get, set, unset")
 	}
-	action := args[0]
+	// gosec G602 can't see the len check above.
+	action, rest := args[0], args[1:] //nolint:gosec // len(args) > 0 checked above
 	fs := flag.NewFlagSet("config "+action, flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
 	var global bool
 	fs.BoolVar(&global, "global", false, "operate on global git config (default: local)")
 	fs.BoolVar(&global, "g", false, "shorthand for --global")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(rest); err != nil {
 		return err
 	}
 	scope := scopeFromGlobalFlag(global)

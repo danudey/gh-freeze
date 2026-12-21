@@ -351,7 +351,7 @@ func TestCmdConfigPropagatesSetError(t *testing.T) {
 
 // rulesetInRepo seeds the fake client with a ruleset discoverable by listRulesets
 // and getRuleset at the right paths.
-func rulesetInRepo(fake *fakeRESTClient, id int64, name string, include []string) *ruleset {
+func rulesetInRepo(fake *fakeRESTClient, id int64, name string, include []string) {
 	rs := &ruleset{
 		ID:           id,
 		Name:         name,
@@ -366,7 +366,6 @@ func rulesetInRepo(fake *fakeRESTClient, id int64, name string, include []string
 	}
 	fake.getResponses["repos/o/r/rulesets?per_page=100"] = []rulesetSummary{{ID: id, Name: name}}
 	fake.getResponses["repos/o/r/rulesets/"+itoa(id)] = rs
-	return rs
 }
 
 func itoa(n int64) string {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -24,7 +23,7 @@ func setupGitEnv(t *testing.T) string {
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, ".gitconfig"))
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 
-	mustRun(t, "git", "init", "-q", repo)
+	mustGit(t, "init", "-q", repo)
 
 	oldWD, err := os.Getwd()
 	if err != nil {
@@ -37,10 +36,10 @@ func setupGitEnv(t *testing.T) string {
 	return repo
 }
 
-func mustRun(t *testing.T, name string, args ...string) {
+func mustGit(t *testing.T, args ...string) {
 	t.Helper()
-	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
-		t.Fatalf("%s %v: %v: %s", name, args, err, out)
+	if out, err := gitCommand(args...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
 }
 
@@ -195,10 +194,10 @@ func TestGitConfigGetTrimsWhitespace(t *testing.T) {
 
 func TestCurrentBranchOnBranch(t *testing.T) {
 	repo := setupGitEnv(t)
-	mustRun(t, "git", "-C", repo, "config", "user.email", "test@example.invalid")
-	mustRun(t, "git", "-C", repo, "config", "user.name", "Test")
-	mustRun(t, "git", "-C", repo, "commit", "--allow-empty", "-q", "-m", "init")
-	mustRun(t, "git", "-C", repo, "checkout", "-q", "-b", "feature/x")
+	mustGit(t, "-C", repo, "config", "user.email", "test@example.invalid")
+	mustGit(t, "-C", repo, "config", "user.name", "Test")
+	mustGit(t, "-C", repo, "commit", "--allow-empty", "-q", "-m", "init")
+	mustGit(t, "-C", repo, "checkout", "-q", "-b", "feature/x")
 
 	got, err := currentBranch()
 	if err != nil {
@@ -211,10 +210,10 @@ func TestCurrentBranchOnBranch(t *testing.T) {
 
 func TestCurrentBranchDetachedHeadErrors(t *testing.T) {
 	repo := setupGitEnv(t)
-	mustRun(t, "git", "-C", repo, "config", "user.email", "test@example.invalid")
-	mustRun(t, "git", "-C", repo, "config", "user.name", "Test")
-	mustRun(t, "git", "-C", repo, "commit", "--allow-empty", "-q", "-m", "init")
-	mustRun(t, "git", "-C", repo, "checkout", "-q", "--detach", "HEAD")
+	mustGit(t, "-C", repo, "config", "user.email", "test@example.invalid")
+	mustGit(t, "-C", repo, "config", "user.name", "Test")
+	mustGit(t, "-C", repo, "commit", "--allow-empty", "-q", "-m", "init")
+	mustGit(t, "-C", repo, "checkout", "-q", "--detach", "HEAD")
 
 	_, err := currentBranch()
 	if err == nil {

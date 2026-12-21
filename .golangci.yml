@@ -1,0 +1,67 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    # Correctness
+    - errcheck        # an unchecked error return
+    - errorlint       # %v where %w was meant, and vice versa
+    - nilerr          # `return nil` after checking err != nil
+    - bodyclose       # an HTTP response body never closed
+    - rowserrcheck    # sql.Rows.Err() never checked
+    - sqlclosecheck
+    - contextcheck    # a function that should take a context and does not
+    - noctx           # an HTTP request built without one
+    - copyloopvar
+    - exhaustive      # a switch over an enum missing a case
+    - makezero
+    # Security
+    - gosec           # this is Bandit's Go equivalent; no separate job needed
+    # Style, in decreasing order of how much anyone will thank you
+    - revive
+    - staticcheck
+    - unconvert
+    - unparam
+    - misspell
+    - godot
+    - goconst
+    - gocritic
+  settings:
+    errcheck:
+      # Not checking the error from these is idiomatic rather than a bug.
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        # Every print in this CLI goes to stdout/stderr; there is nothing
+        # useful to do if that write fails.
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    exhaustive:
+      default-signifies-exhaustive: true
+    revive:
+      rules:
+        - name: exported
+          arguments: [checkPrivateReceivers, disableStutteringCheck]
+    gosec:
+      excludes:
+        # Weak random is fine outside cryptography; flag it per-line instead.
+        - G404
+  exclusions:
+    rules:
+      # Test files legitimately do things production code should not.
+      - path: _test\.go
+        linters: [errcheck, gosec, goconst, dupl]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+
+issues:
+  # Report everything, not just what a pull request touched. A repository that
+  # only ever lints the diff never gets clean.
+  new: false
+  # No cap. The defaults (50 issues, 3 per linter) silently hide the rest.
+  max-issues-per-linter: 0
+  max-same-issues: 0

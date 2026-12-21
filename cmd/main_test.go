@@ -12,13 +12,12 @@ import (
 // that all return errors. That's enough for dispatch tests: they just need
 // to verify which command is routed to, and the command body failing fast
 // is fine.
-func minEnv() (env, *bytes.Buffer, *bytes.Buffer) {
+func minEnv() (env, *bytes.Buffer) {
 	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
 	errStub := errors.New("stub")
 	e := env{
 		stdout:    stdout,
-		stderr:    stderr,
+		stderr:    io.Discard,
 		stdin:     strings.NewReader(""),
 		gitGet:    func(string, gitConfigScope) (string, error) { return "", errStub },
 		gitSet:    func(string, string, gitConfigScope) error { return errStub },
@@ -26,11 +25,11 @@ func minEnv() (env, *bytes.Buffer, *bytes.Buffer) {
 		curBranch: func() (string, error) { return "", errStub },
 		newClient: func(string) (*repoClient, error) { return nil, errStub },
 	}
-	return e, stdout, stderr
+	return e, stdout
 }
 
 func TestRunNoArgsPrintsUsage(t *testing.T) {
-	e, stdout, _ := minEnv()
+	e, stdout := minEnv()
 	if err := run(e, nil); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -45,7 +44,7 @@ func TestRunNoArgsPrintsUsage(t *testing.T) {
 func TestRunHelpArgs(t *testing.T) {
 	for _, arg := range []string{"-h", "--help", "help"} {
 		t.Run(arg, func(t *testing.T) {
-			e, stdout, _ := minEnv()
+			e, stdout := minEnv()
 			if err := run(e, []string{arg}); err != nil {
 				t.Fatalf("run: %v", err)
 			}
@@ -57,7 +56,7 @@ func TestRunHelpArgs(t *testing.T) {
 }
 
 func TestRunUnknownCommand(t *testing.T) {
-	e, _, _ := minEnv()
+	e, _ := minEnv()
 	err := run(e, []string{"bogus"})
 	if err == nil {
 		t.Fatal("expected error")
@@ -79,7 +78,7 @@ func TestRunDispatchesAliases(t *testing.T) {
 	// that dispatch matched the alias rather than returning "unknown command".
 	for _, arg := range []string{"on", "off", "status", "enable", "disable"} {
 		t.Run(arg, func(t *testing.T) {
-			e, _, _ := minEnv()
+			e, _ := minEnv()
 			err := run(e, []string{arg})
 			if err == nil {
 				t.Fatalf("expected dispatch to reach command body and error on missing env")
@@ -92,7 +91,7 @@ func TestRunDispatchesAliases(t *testing.T) {
 }
 
 func TestRunConfigDispatch(t *testing.T) {
-	e, _, _ := minEnv()
+	e, _ := minEnv()
 	// No sub-action → cmdConfig returns its own validation error, not "unknown command".
 	err := run(e, []string{"config"})
 	if err == nil || strings.Contains(err.Error(), "unknown command") {
